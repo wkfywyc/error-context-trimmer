@@ -91,6 +91,12 @@ const MAX_TOOL_RESULT_CHARS = 4000;
 /** 全局唯一的输出面板。activate 时创建，deactivate 时销毁 */
 let outputChannel = null;
 
+/** VS Code SecretStorage（API Key 的加密存储位置，1.53+ 可用） */
+let secretStorage = null;
+
+/** SecretStorage 中的 Key 名称 */
+const API_KEY_SECRET_KEY = 'deepseekApiKey';
+
 /** 子 Agent 自增编号，只用于日志区分「这是第几个 Worker 在干活」 */
 let workerSeq = 0;
 
@@ -165,8 +171,20 @@ function getNumberSetting(key, fallback) {
     : fallback;
 }
 
-/** API Key 优先级：插件设置 > 环境变量 DEEPSEEK_API_KEY */
-function getApiKey() {
+/**
+ * API Key 优先级：SecretStorage > 旧版插件设置 > 环境变量 DEEPSEEK_API_KEY。
+ * 0.1.1 起「设置 Key」命令写入 SecretStorage，不再把明文写进 settings.json；
+ * 旧版配置仍作为兼容回退，用户重新设置一次后会自动清除明文副本。
+ */
+async function getApiKey() {
+  if (secretStorage) {
+    try {
+      const fromSecret = await secretStorage.get(API_KEY_SECRET_KEY);
+      if (fromSecret) return String(fromSecret).trim();
+    } catch (err) {
+      logSys(`⚠️ 读取加密存储失败，回退到旧配置：${err && err.message ? err.message : String(err)}`);
+    }
+  }
   const fromSetting = String(getConfig().get('apiKey') || '').trim();
   if (fromSetting) return fromSetting;
   return String(process.env.DEEPSEEK_API_KEY || '').trim();
@@ -187,7 +205,7 @@ async function callDeepSeek(messages, tools) {
     throw new Error('当前运行环境没有原生 fetch，请把 VS Code 升级到 1.85+（内置 Node 18）');
   }
 
-  const apiKey = getApiKey();
+  const apiKey = await getApiKey();
   if (!apiKey) {
     throw new Error('缺少 DeepSeek API Key。请执行命令「报错上下文裁剪器: 设置 DeepSeek API Key」，或设置环境变量 DEEPSEEK_API_KEY');
   }
@@ -258,14 +276,28 @@ async function callDeepSeek(messages, tools) {
 //  避免以后换模型（比如带 reasoning_content 的模型）时把非法字段传回去。
 //
 // ============================================================================
-function assistantMessageForReplay(message) {
+/**
+ * 模型偶尔会返回缺少 id / type 的 tool_calls，直接回填会导致下一轮 400。
+ * 这里统一补齐并生成稳定 id，回填的 assistant 消息与后续 tool 消息使用同一份对象。
+ */
+function normalizeToolCalls(message) {
+  if (!Array.isArray(message.tool_calls)) return [];
+  return message.tool_calls.map((call, index) => {
+    const copy = { ...call };
+    if (!copy.id) copy.id = `call_fallback_${Date.now()}_${index}`;
+    if (!copy.type) copy.type = 'function';
+    return copy;
+  });
+}
+
+function assistantMessageForReplay(message, toolCalls) {
   const out = {
     role: 'assistant',
     // 只调工具不说话的轮次，content 可能是 null；统一转成空字符串最稳
     content: message.content == null ? '' : String(message.content),
   };
-  if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
-    out.tool_calls = message.tool_calls;
+  if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+    out.tool_calls = toolCalls;
   }
   return out;
 }
@@ -432,9 +464,12 @@ const MOCK_CURSOR_LINE = 16;
  */
 function readCurrentSource() {
   const editor = vscode.window.activeTextEditor;
-  if (editor && !editor.document.isUntitled) {
+  // 未保存的临时文件（isUntitled）同样有真实内容，不能因为有编辑器就误用 mock 代码。
+  if (editor && editor.document.getText().trim().length > 0) {
     return {
-      fileName: vscode.workspace.asRelativePath(editor.document.uri, false),
+      fileName: editor.document.isUntitled
+        ? '未保存的临时文件'
+        : vscode.workspace.asRelativePath(editor.document.uri, false),
       lines: editor.document.getText().split(/\r?\n/),
       cursorLine: editor.selection.active.line, // 0 基
       isMock: false,
@@ -604,9 +639,8 @@ async function runWorkerAgent(instruction) {
     }
 
     // ① 先把 assistant 消息回填（带 tool_calls 的原样回填，这是协议要求）
-    messages.push(assistantMessageForReplay(message));
-
-    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    const toolCalls = normalizeToolCalls(message);
+    messages.push(assistantMessageForReplay(message, toolCalls));
 
     // ② 没有工具调用 = 模型认为任务完成 → 这就是最终结论
     if (toolCalls.length === 0) {
@@ -697,8 +731,8 @@ async function runMainAgent(userGoal) {
     }
 
     // ① 回填 assistant 消息（有 tool_calls 时必须原样回填）
-    messages.push(assistantMessageForReplay(message));
-    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    const toolCalls = normalizeToolCalls(message);
+    messages.push(assistantMessageForReplay(message, toolCalls));
 
     // ② 没有工具调用 = 模型认为可以下结论了 → 这就是最终诊断
     if (toolCalls.length === 0) {
@@ -770,17 +804,32 @@ async function runMainAgent(userGoal) {
   // 把 tools 传空，逼它基于已有结论直接收尾，避免死循环。
   // ------------------------------------------------------------------------
   logMain(`⚠️ 已达到最大轮数 ${maxTurns}，强制收尾（关闭工具）`);
-  const forced = await callDeepSeek(
-    [
-      ...messages,
-      { role: 'user', content: '【系统】已达到最大轮数，禁止再调用任何工具，请立刻基于目前掌握的信息输出最终诊断。' },
-    ],
-    [],
-  );
-  const finalAnswer = String(forced.content || '').trim() || '（达到轮数上限且模型未给出结论）';
-  logDivider('主 Agent 最终诊断（强制收尾）');
-  logRaw(finalAnswer);
-  return finalAnswer;
+  try {
+    const forced = await callDeepSeek(
+      [
+        ...messages,
+        { role: 'user', content: '【系统】已达到最大轮数，禁止再调用任何工具，请立刻基于目前掌握的信息输出最终诊断。' },
+      ],
+      [],
+    );
+    const finalAnswer = String(forced.content || '').trim() || '（达到轮数上限且模型未给出结论）';
+    logDivider('主 Agent 最终诊断（强制收尾）');
+    logRaw(finalAnswer);
+    return finalAnswer;
+  } catch (err) {
+    // 强制收尾失败时不再抛异常，至少把已收集到的子 Agent 结论交给用户
+    logMain(`❌ 强制收尾失败：${err.message}`);
+    const collected = messages
+      .filter((m) => m.role === 'tool')
+      .map((m) => String(m.content || ''))
+      .join('\n\n');
+    const fallback = collected
+      ? `（达到轮数上限且收尾调用失败，以下为已收集到的证据）\n\n${collected}`
+      : `（达到轮数上限且收尾调用失败）${err.message}`;
+    logDivider('主 Agent 最终诊断（降级输出）');
+    logRaw(fallback);
+    return fallback;
+  }
 }
 
 // ============================================================================
@@ -844,8 +893,12 @@ async function buildDiagnoseGoal() {
 
   // 把环境信息一起喂给主 Agent，子 Agent 才有「文件 + 行号」的抓手
   const contextLines = [];
-  if (editor && !editor.document.isUntitled && editor.document.uri.scheme === 'file') {
-    contextLines.push(`当前文件：${vscode.workspace.asRelativePath(editor.document.uri, false)}`);
+  if (editor && editor.document.getText().trim().length > 0) {
+    contextLines.push(
+      editor.document.isUntitled
+        ? '当前文件：未保存的临时文件'
+        : `当前文件：${vscode.workspace.asRelativePath(editor.document.uri, false)}`,
+    );
     contextLines.push(`光标位置：第 ${editor.selection.active.line + 1} 行`);
     if (!editor.selection.isEmpty) {
       contextLines.push(`选中范围：第 ${editor.selection.start.line + 1}-${editor.selection.end.line + 1} 行`);
@@ -911,7 +964,17 @@ async function commandSetApiKey() {
     validateInput: (v) => (String(v || '').trim() ? undefined : '不能为空'),
   });
   if (!value) return;
-  await getConfig().update('apiKey', String(value).trim(), vscode.ConfigurationTarget.Global);
+  const key = String(value).trim();
+  if (secretStorage) {
+    await secretStorage.store(API_KEY_SECRET_KEY, key);
+    // 清除旧版明文配置，避免 settings.json 里残留 Key
+    if (String(getConfig().get('apiKey') || '').trim()) {
+      await getConfig().update('apiKey', '', vscode.ConfigurationTarget.Global);
+    }
+  } else {
+    // 极端情况下（如测试环境）没有 SecretStorage，回退到旧行为
+    await getConfig().update('apiKey', key, vscode.ConfigurationTarget.Global);
+  }
   ensureChannel().appendLine('[系统] 已保存 DeepSeek API Key');
   vscode.window.showInformationMessage('已保存 DeepSeek API Key');
 }
@@ -922,6 +985,7 @@ async function commandSetApiKey() {
 function activate(context) {
   const channel = ensureChannel();
   context.subscriptions.push(channel);
+  secretStorage = context.secrets || null;
 
   context.subscriptions.push(
     vscode.commands.registerCommand('errorContextTrimmer.diagnoseError', () => commandDiagnose()),
@@ -933,6 +997,7 @@ function activate(context) {
 }
 
 function deactivate() {
+  secretStorage = null;
   if (outputChannel) {
     outputChannel.dispose();
     outputChannel = null;

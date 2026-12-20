@@ -76,7 +76,7 @@ error-context-trimmer/
 
 ```bash
 npx @vscode/vsce package
-code --install-extension error-context-trimmer-0.1.0.vsix
+code --install-extension error-context-trimmer-0.1.1.vsix
 ```
 
 `publisher` 当前为占位值 `local-dev`，如需发布到 Marketplace 请先修改 `package.json` 中的 `publisher`。
@@ -87,15 +87,15 @@ code --install-extension error-context-trimmer-0.1.0.vsix
 
 | 方式 | 操作 |
 | --- | --- |
-| ① 插件设置 | 命令面板执行 **`报错上下文裁剪器: 设置 DeepSeek API Key`**（或 `Ctrl+,` 搜索 `errorContextTrimmer.apiKey`） |
+| ① 加密存储（推荐） | 命令面板执行 **`报错上下文裁剪器: 设置 DeepSeek API Key`**，Key 存入 VS Code SecretStorage，不写入项目或 `settings.json` |
 | ② 环境变量 | 设置 `DEEPSEEK_API_KEY=sk-xxxx` 后重启 VS Code |
-| ③ settings.json | `"errorContextTrimmer.apiKey": "sk-xxxx"` |
+| ③ settings.json（旧版兼容，不建议） | `"errorContextTrimmer.apiKey": "sk-xxxx"`；重新执行①后明文副本会被自动清除 |
 
 全部可配置项：
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `errorContextTrimmer.apiKey` | `""` | DeepSeek API Key，`sk-` 开头 |
+| `errorContextTrimmer.apiKey` | `""` | 已弃用；DeepSeek API Key 请通过命令存入加密存储，此项仅作旧版兼容回退 |
 | `errorContextTrimmer.model` | `deepseek-chat` | 模型名。Function Calling 请使用 `deepseek-chat` |
 | `errorContextTrimmer.mainMaxTurns` | `8` | 主 Agent 最大循环轮数（防死循环） |
 | `errorContextTrimmer.workerMaxTurns` | `5` | 单个子 Agent 最大循环轮数（防死循环） |
@@ -206,7 +206,7 @@ renderUser 的入参可能为 null。
 
 - **调用次数**：一次诊断通常 3～10 次 API 调用（取决于主/子循环轮数），可用 `mainMaxTurns` / `workerMaxTurns` 限制上限。
 - **数据范围**：只把「你选中的报错」和「子 Agent 按指令读取的局部代码片段」发送给 DeepSeek，不扫描、不上传整个工程。
-- **API Key**：保存在 VS Code 全局设置中（可用环境变量代替），不会写入项目文件。
+- **API Key**：v0.1.1 起保存在 VS Code 加密存储（SecretStorage）中，不会明文写入 `settings.json` 或项目文件；旧版明文设置会自动清除。
 - **当前限制**：`search_regex` 只在当前打开的文件里搜索；跨文件/全工作区搜索、流式输出、多子 Agent 并发属于后续版本。
 
 ## 10. 常见问题

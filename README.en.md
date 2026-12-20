@@ -76,7 +76,7 @@ Requires Node.js / npm:
 
 ```bash
 npx @vscode/vsce package
-code --install-extension error-context-trimmer-0.1.0.vsix
+code --install-extension error-context-trimmer-0.1.1.vsix
 ```
 
 `publisher` is currently the placeholder `local-dev`; change it in `package.json` before publishing to the Marketplace.
@@ -87,15 +87,15 @@ You must configure a DeepSeek API key first (three options, highest priority fir
 
 | Option | How |
 | --- | --- |
-| ① Extension setting | Command Palette → **`报错上下文裁剪器: 设置 DeepSeek API Key`** (or `Ctrl+,` and search `errorContextTrimmer.apiKey`) |
+| ① SecretStorage (recommended) | Command Palette → **`报错上下文裁剪器: 设置 DeepSeek API Key`**. The key is stored in VS Code SecretStorage, never written to your project or `settings.json` |
 | ② Environment variable | Set `DEEPSEEK_API_KEY=sk-xxxx`, then restart VS Code |
-| ③ settings.json | `"errorContextTrimmer.apiKey": "sk-xxxx"` |
+| ③ settings.json (legacy, not recommended) | `"errorContextTrimmer.apiKey": "sk-xxxx"`; the plaintext copy is cleared automatically once you re-run option ① |
 
 All settings:
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `errorContextTrimmer.apiKey` | `""` | DeepSeek API key, starting with `sk-` |
+| `errorContextTrimmer.apiKey` | `""` | Deprecated; store the key via the command instead. Kept only as a legacy fallback |
 | `errorContextTrimmer.model` | `deepseek-chat` | Model name. Use `deepseek-chat` for Function Calling |
 | `errorContextTrimmer.mainMaxTurns` | `8` | Max loop turns for the manager (anti-infinite-loop) |
 | `errorContextTrimmer.workerMaxTurns` | `5` | Max loop turns per worker (anti-infinite-loop) |

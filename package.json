@@ -2,9 +2,19 @@
   "name": "error-context-trimmer",
   "displayName": "报错上下文裁剪器",
   "description": "基于 DeepSeek 双层 Agent（主 Agent Manager + 子 Agent Worker）的报错上下文裁剪与诊断插件",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "local-dev",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wkfywyc/error-context-trimmer.git"
+  },
+  "keywords": [
+    "deepseek",
+    "agent",
+    "error-diagnosis",
+    "context-trimming"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -33,7 +43,7 @@
           "type": "string",
           "default": "",
           "scope": "application",
-          "markdownDescription": "DeepSeek API Key（`sk-` 开头）。优先级：插件设置 > 环境变量 `DEEPSEEK_API_KEY`。"
+          "markdownDescription": "DeepSeek API Key（`sk-` 开头）。已弃用，新版本请通过「设置 DeepSeek API Key」命令存入 VS Code 加密存储；此项仅作为旧版兼容回退。优先级：加密存储 > 此设置 > 环境变量 `DEEPSEEK_API_KEY`。"
         },
         "errorContextTrimmer.model": {
           "type": "string",
